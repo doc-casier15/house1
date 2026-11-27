@@ -1306,7 +1306,7 @@ carAt(1000, 620, Math.PI,   0x9aa0a6);      // parked on the driveway
   const endRot = Math.atan2(endTg.x, endTg.z);
   lazy((t,dt)=>{
     if(parked) return;
-    dt=dt||0.016; u = Math.min(1, u + (6.0*dt)/len);
+    dt=(dt>0)?dt:0.016; u = clamp(u + (6.0*dt)/Math.max(1e-6,len), 0, 1);
     const p = curve.getPointAt(u), tg = curve.getTangentAt(u);
     c2.position.set(p.x, 0, p.z); c2.rotation.y = Math.atan2(tg.x, tg.z);
     if(u>=1){ parked = true; c2.position.copy(endPt); c2.rotation.y = endRot; }
@@ -1442,7 +1442,7 @@ function stopTour(){ tour.on=false; setMode('overview'); }
 function updateTour(dt){
   if(tour.paused) return;
   const base = 90;                               // seconds at speed 1
-  tour.u += (CFG.tspeed * dt) / base;
+  tour.u = clamp(tour.u + (CFG.tspeed * Math.max(0,dt)) / base, 0, 1);
   let idx=0;
   for(let i=0;i<tourKf.length;i++){ if(tour.u>=tourKf[i]-1e-6) idx=i; }
   if(tour.u>=1){
@@ -1598,7 +1598,7 @@ function toggleFull(){
 let lastT = 0;
 function frame(now){
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - lastT)/1000 || 0.016); lastT = now;
+  const dt = Math.max(0, Math.min(0.05, (now - lastT)/1000 || 0.016)); lastT = now;
   for(let i=0;i<animated.length;i++) animated[i](now, dt);
   if(view.mode==='walk') updateWalk(dt);
   else if(view.mode==='tour') updateTour(dt);
