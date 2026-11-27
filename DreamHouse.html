@@ -268,6 +268,10 @@ body.walking #movetip{display:block}
 if(typeof THREE === 'undefined'){ try{ document.getElementById('lstat').textContent = 'Could not load the 3D engine — check your internet connection and reload.'; }catch(e){} throw new Error('THREE not loaded'); }
 const $ = id => document.getElementById(id);
 const T = THREE;
+// surface any runtime error in the loading screen instead of hanging silently
+window.addEventListener('error', function(ev){
+  try{ const e=$('lstat'); if(e && e.textContent!=='Ready'){ const L=$('loader'); if(L) L.classList.remove('done'); e.textContent='Error: ' + ((ev && ev.message) ? ev.message : 'unexpected error') + ' — please tell the developer.'; } }catch(_){}
+});
 const S = 0.01;                       // 1 plan unit = 1 cm
 const X = v => (v - 999.5) * S;       // plan-x  -> world X
 const Z = v => (v - 707) * S;         // plan-y  -> world Z
@@ -1593,7 +1597,441 @@ function frame(now){
   renderer.render(scene, cam);
 }
 
-/*@NEXT@*/
+//==============================================================
+// SETTINGS STATE + PERSISTENCE
+//==============================================================
+const DEF = { tod:0, roof:true, labels:true, wall:'#f0e9dc', qual:'high', shadows:true, env:true,
+  speed:2.2, look:1, eye:0.85, fov:70, bob:false, invert:false, joyRight:false, tspeed:1.4 };
+let CFG = Object.assign({}, DEF);
+try{ const s = JSON.parse(localStorage.getItem('dreamhouse')||'null'); if(s) CFG = Object.assign(CFG, s); }catch(_){}
+function save(){ try{ localStorage.setItem('dreamhouse', JSON.stringify(CFG)); }catch(_){} }
+
+//==============================================================
+// BLUEPRINT  ·  inline SVG drawings (identical layout to the 3D model)
+//==============================================================
+const BP = (function(){
+  const TH = 8;                                   // wall thickness (plan units)
+  const HOUSE_WALLS = [
+    [414,826,890,826,[[430,490,'w'],[560,650,'d']]],
+    [1110,826,1585,826,[[1120,1200,'w']]],
+    [890,760,890,826,null],[1110,760,1110,826,null],
+    [890,760,1110,760,[[945,1055,'d']]],
+    [414,826,414,1273,[[860,970,'w'],[1080,1180,'w']]],
+    [414,1273,1585,1273,[[700,820,'w'],[930,1020,'w'],[1190,1300,'w'],[1450,1530,'w']]],
+    [1585,580,1585,1273,[[648,762,'w'],[945,1010,'w'],[1120,1205,'w']]],
+    [1110,580,1585,580,[[1175,1265,'w'],[1335,1425,'w'],[1465,1555,'w']]],
+    [1110,580,1110,826,[[640,730,'d']]],
+    [414,1022,1585,1022,[[455,545,'d'],[920,1040,'o'],[1100,1190,'o']]],
+    [690,826,690,1022,[[880,960,'d']]],
+    [820,826,820,1022,null],
+    [1320,826,1320,1022,[[905,990,'d']]],
+    [1480,826,1480,930,null],
+    [1480,930,1585,930,[[1495,1575,'d']]],
+    [651,1022,651,1273,null],
+    [870,1022,870,1273,[[1085,1170,'d']]],
+    [1085,1022,1085,1273,[[1055,1165,'o']]],
+    [1400,1022,1400,1273,[[1095,1180,'d']]]
+  ];
+  const ROOM_BOX = [
+    ['Master Bedroom',414,826,690,1022],['Washroom',690,826,820,1022],['Living Room',820,826,1320,1022],
+    ['Entrance Foyer',890,740,1110,826],['Bedroom 2',1320,826,1585,1022],['Washroom',1480,826,1585,930],
+    ['Pond Courtyard',414,1022,651,1273],['Guest Bedroom',651,1022,870,1273],['Dining',870,1022,1085,1273],
+    ['Kitchen',1085,1022,1400,1273],['Store',1400,1022,1585,1273],['Function Hall',1110,580,1585,826]
+  ];
+  const SITE_BOX = [
+    ['Garden',414,142,890,580,'g'],['Bappa Temple Court',414,580,890,826,'p'],['Driveway',890,142,1110,826,'p'],
+    ['Parking',1110,142,1585,352,'p'],['Swimming Pool',1110,352,1585,580,'w'],['Court',142,1273,414,1273,'p'],
+    ['Studio (West)',142,458,414,1273,'p'],['Studio (East)',1585,457,1857,1273,'p']
+  ];
+  const FURN = [
+    // Master Bedroom
+    [455,830,180,190],[418,832,40,40],[645,832,40,40],[640,900,45,110],
+    // Washroom 1
+    [700,850,40,60],[700,950,40,60],[762,832,55,55],
+    // Living Room
+    [850,845,260,90],[950,975,130,60],[900,1000,300,25],[1150,850,120,150],
+    // Entrance Foyer
+    [900,744,80,40],
+    // Bedroom 2
+    [1335,935,160,85],[1330,832,40,45],[1525,940,45,80],
+    // Washroom 2
+    [1490,835,40,45],[1530,838,50,55],
+    // Guest Bedroom
+    [690,1050,150,190],[660,1030,140,45],[830,1055,40,110],
+    // Dining
+    [905,1095,150,150],[880,1075,50,40],[880,1195,50,40],[1055,1075,40,40],[1055,1195,40,40],
+    // Kitchen
+    [1090,1030,300,60],[1340,1095,52,170],[1150,1170,150,60],[1360,1032,38,58],
+    // Store
+    [1410,1032,40,230],[1548,1032,35,230],
+    // Function Hall
+    [1160,620,180,90],[1180,720,140,60],[1420,600,150,150]
+  ];
+  const ORIENT = 'Helvetica,Arial,sans-serif';
+
+  function wallLayer(list){
+    let out='';
+    list.forEach(w=>{ const [x1,y1,x2,y2]=w, hz=(y1===y2);
+      out += hz ? '<rect x="'+Math.min(x1,x2)+'" y="'+(y1-TH/2)+'" width="'+Math.abs(x2-x1)+'" height="'+TH+'" fill="#141414"/>'
+                : '<rect x="'+(x1-TH/2)+'" y="'+Math.min(y1,y2)+'" width="'+TH+'" height="'+Math.abs(y2-y1)+'" fill="#141414"/>';
+    });
+    list.forEach(w=>{ const [x1,y1,x2,y2,ops]=w; if(!ops) return; const hz=(y1===y2);
+      ops.forEach(o=>{ const a=o[0], b=o[1], t=o[2], L=b-a;
+        out += hz ? '<rect x="'+a+'" y="'+(y1-TH/2-1)+'" width="'+L+'" height="'+(TH+2)+'" fill="#fff"/>'
+                  : '<rect x="'+(x1-TH/2-1)+'" y="'+a+'" width="'+(TH+2)+'" height="'+L+'" fill="#fff"/>';
+        if(t==='d'){
+          if(hz){ out += '<line x1="'+a+'" y1="'+y1+'" x2="'+a+'" y2="'+(y1+L)+'" stroke="#141414" stroke-width="1.8"/>'
+                       + '<path d="M '+a+' '+(y1+L)+' A '+L+' '+L+' 0 0 1 '+(a+L)+' '+y1+'" fill="none" stroke="#141414" stroke-width="1.3"/>'; }
+          else  { out += '<line x1="'+x1+'" y1="'+a+'" x2="'+(x1+L)+'" y2="'+a+'" stroke="#141414" stroke-width="1.8"/>'
+                       + '<path d="M '+(x1+L)+' '+a+' A '+L+' '+L+' 0 0 0 '+x1+' '+(a+L)+'" fill="none" stroke="#141414" stroke-width="1.3"/>'; }
+        } else if(t==='w'){
+          if(hz){ out += '<line x1="'+a+'" y1="'+(y1-TH/2)+'" x2="'+b+'" y2="'+(y1-TH/2)+'" stroke="#141414" stroke-width="1.1"/>'
+                       + '<line x1="'+a+'" y1="'+(y1+TH/2)+'" x2="'+b+'" y2="'+(y1+TH/2)+'" stroke="#141414" stroke-width="1.1"/>'
+                       + '<line x1="'+a+'" y1="'+y1+'" x2="'+b+'" y2="'+y1+'" stroke="#141414" stroke-width="0.8"/>'; }
+          else  { out += '<line x1="'+(x1-TH/2)+'" y1="'+a+'" x2="'+(x1-TH/2)+'" y2="'+b+'" stroke="#141414" stroke-width="1.1"/>'
+                       + '<line x1="'+(x1+TH/2)+'" y1="'+a+'" x2="'+(x1+TH/2)+'" y2="'+b+'" stroke="#141414" stroke-width="1.1"/>'
+                       + '<line x1="'+x1+'" y1="'+a+'" x2="'+x1+'" y2="'+b+'" stroke="#141414" stroke-width="0.8"/>'; }
+        }
+      });
+    });
+    return out;
+  }
+  function labels(){
+    let out='';
+    ROOM_BOX.forEach(r=>{ const cx=(r[1]+r[3])/2, cy=(r[2]+r[4])/2, ar=((r[3]-r[1])*(r[4]-r[2])/10000).toFixed(1);
+      out += '<text x="'+cx+'" y="'+(cy-6)+'" text-anchor="middle" font-family="'+ORIENT+'" font-size="30" font-weight="700" fill="#161616">'+r[0]+'</text>';
+      out += '<text x="'+cx+'" y="'+(cy+26)+'" text-anchor="middle" font-family="'+ORIENT+'" font-size="21" fill="#555">'+ar+' m² (est.)</text>';
+    });
+    return out;
+  }
+  function furn(){
+    let out='';
+    FURN.forEach(f=>{ if(f[2]>0) out += '<rect x="'+f[0]+'" y="'+f[1]+'" width="'+f[2]+'" height="'+f[3]+'" fill="none" stroke="#9aa0a6" stroke-width="1.4" stroke-dasharray="7 4"/>'; });
+    return out;
+  }
+  function dims(){
+    let out='';
+    // top dimension (house width)
+    out += '<line x1="414" y1="700" x2="1585" y2="700" stroke="#333" stroke-width="1.2"/>';
+    out += '<line x1="414" y1="690" x2="414" y2="712" stroke="#333" stroke-width="1.2"/><line x1="1585" y1="690" x2="1585" y2="712" stroke="#333" stroke-width="1.2"/>';
+    out += '<text x="999" y="692" text-anchor="middle" font-family="'+ORIENT+'" font-size="22" fill="#333">≈ 11.71 m (est.)</text>';
+    // left dimension (house depth)
+    out += '<line x1="360" y1="826" x2="360" y2="1273" stroke="#333" stroke-width="1.2"/>';
+    out += '<line x1="350" y1="826" x2="372" y2="826" stroke="#333" stroke-width="1.2"/><line x1="350" y1="1273" x2="372" y2="1273" stroke="#333" stroke-width="1.2"/>';
+    out += '<text x="352" y="1055" text-anchor="middle" font-family="'+ORIENT+'" font-size="22" fill="#333" transform="rotate(-90 352 1055)">≈ 4.47 m (est.)</text>';
+    return out;
+  }
+  function north(x,y){
+    return '<g transform="translate('+x+','+y+')">'
+      + '<circle cx="0" cy="0" r="42" fill="#fff" stroke="#141414" stroke-width="1.6"/>'
+      + '<path d="M0 -36 L11 8 L0 0 L-11 8 Z" fill="#141414"/>'
+      + '<text x="0" y="-48" text-anchor="middle" font-family="'+ORIENT+'" font-size="26" font-weight="700" fill="#141414">N</text></g>';
+  }
+  function scaleBar(x,y){
+    let out = '<g transform="translate('+x+','+y+')" font-family="'+ORIENT+'">';
+    for(let i=0;i<4;i++){ out += '<rect x="'+(i*100)+'" y="0" width="100" height="16" fill="'+(i%2?'#141414':'#fff')+'" stroke="#141414" stroke-width="1"/>'; }
+    ['0','1','2','3','4 m'].forEach((t,i)=>{ out += '<text x="'+(i*100)+'" y="38" text-anchor="middle" font-size="20" fill="#141414">'+t+'</text>'; });
+    out += '</g>';
+    return out;
+  }
+  function legend(x,y){
+    const items=[['#141414','Wall (poché)',20],['none','Door + swing',20],['none','Window',20],['#9aa0a6','Furniture (est.)',20]];
+    let out = '<g transform="translate('+x+','+y+')" font-family="'+ORIENT+'" font-size="20" fill="#222">';
+    out += '<text x="0" y="-14" font-size="22" font-weight="700" fill="#141414">LEGEND</text>';
+    const rows=[
+      ['<rect x="0" y="4" width="26" height="8" fill="#141414"/>','Wall'],
+      ['<path d="M0 26 L0 6 A20 20 0 0 1 20 26" fill="none" stroke="#141414" stroke-width="1.4"/>','Door + swing'],
+      ['<rect x="0" y="8" width="26" height="6" fill="#fff" stroke="#141414"/><line x1="0" y1="11" x2="26" y2="11" stroke="#141414"/>','Window'],
+      ['<rect x="0" y="4" width="26" height="12" fill="none" stroke="#9aa0a6" stroke-width="1.4" stroke-dasharray="6 4"/>','Furniture (est.)'],
+      ['<rect x="0" y="6" width="26" height="6" fill="#cfe8f5" stroke="#2f9fcf"/>','Water / pool']
+    ];
+    rows.forEach((r,i)=>{ out += '<g transform="translate(0,'+(i*30)+')">'+r[0]+'<text x="40" y="15" fill="#222">'+r[1]+'</text></g>'; });
+    out += '</g>';
+    return out;
+  }
+  function titleBlock(x,y,t){
+    return '<g transform="translate('+x+','+y+')" font-family="'+ORIENT+'">'
+      + '<rect x="0" y="0" width="560" height="150" fill="#fff" stroke="#141414" stroke-width="1.6"/>'
+      + '<line x1="0" y1="54" x2="560" y2="54" stroke="#141414" stroke-width="1"/>'
+      + '<text x="16" y="36" font-size="28" font-weight="700" fill="#141414">DREAM HOUSE — '+t+'</text>'
+      + '<text x="16" y="86" font-size="19" fill="#333">Architectural plan · derived from the live 3D model</text>'
+      + '<text x="16" y="112" font-size="18" fill="#333">All dimensions estimated (1 unit = 1 cm). Not for construction.</text>'
+      + '<text x="16" y="138" font-size="18" fill="#333">Scale bar = metres · Sheet '+t+'</text>'
+      + '</g>';
+  }
+  function sheet1(){  // SITE PLAN
+    const vb='60 -60 1870 1460';
+    let b='<rect x="60" y="-60" width="1870" height="1460" fill="#fff"/>';
+    // site zones
+    SITE_BOX.forEach(z=>{
+      const fill = z[5]==='g' ? 'url(#hatchG)' : z[5]==='w' ? '#cfe8f5' : '#f4f2ec';
+      b += '<rect x="'+z[1]+'" y="'+z[2]+'" width="'+(z[3]-z[1])+'" height="'+(z[4]-z[2])+'" fill="'+fill+'" stroke="#c9c4b8" stroke-width="1.4"/>';
+      b += '<text x="'+((z[1]+z[3])/2)+'" y="'+((z[2]+z[4])/2)+'" text-anchor="middle" font-family="'+ORIENT+'" font-size="26" fill="#666">'+z[0]+'</text>';
+    });
+    // driveway extras + road
+    b += '<rect x="890" y="118" width="220" height="24" fill="#3a3f45"/>';
+    // compound wall
+    const cw=[[222,142,878,142],[1122,142,1778,142],[142,142,142,1273],[1857,142,1857,1273],[142,1273,1857,1273]];
+    cw.forEach(w=>{ b += (w[1]===w[3]) ? '<rect x="'+w[0]+'" y="'+(w[1]-7)+'" width="'+(w[2]-w[0])+'" height="14" fill="#141414"/>'
+                                       : '<rect x="'+(w[0]-7)+'" y="'+w[1]+'" width="14" height="'+(w[3]-w[1])+'" fill="#141414"/>'; });
+    b += '<text x="500" y="120" text-anchor="middle" font-family="'+ORIENT+'" font-size="24" fill="#333">WICKET</text>';
+    b += '<text x="1000" y="120" text-anchor="middle" font-family="'+ORIENT+'" font-size="26" font-weight="700" fill="#333">MAIN GATE</text>';
+    b += '<text x="1820" y="120" text-anchor="middle" font-family="'+ORIENT+'" font-size="24" fill="#333">GATE 2</text>';
+    // house block (poché + rooms)
+    b += wallLayer(HOUSE_WALLS);
+    b += labels();
+    b += dims();
+    // pool water detail
+    b += '<rect x="1162" y="397" width="376" height="141" fill="none" stroke="#2f9fcf" stroke-width="1.6"/>';
+    // trees markers
+    [[520,215],[780,215],[520,455],[780,455],[300,1100],[1700,1100],[700,690]].forEach(p=>{
+      b += '<circle cx="'+p[0]+'" cy="'+p[1]+'" r="26" fill="none" stroke="#4f7f34" stroke-width="1.6"/><circle cx="'+p[0]+'" cy="'+p[1]+'" r="8" fill="#4f7f34"/>';
+    });
+    b += north(1760, 60);
+    b += scaleBar(1240, 1330);
+    b += legend(820, 1180);
+    b += titleBlock(1220, 1150, 'Site Plan');
+    // property dims
+    b += '<text x="999" y="86" text-anchor="middle" font-family="'+ORIENT+'" font-size="22" fill="#333">≈ 17.15 m (est.)</text>';
+    b += '<text x="96" y="700" text-anchor="middle" font-family="'+ORIENT+'" font-size="22" fill="#333" transform="rotate(-90 96 700)">≈ 11.31 m (est.)</text>';
+    return {vb:vb, body:b, name:'Site Plan'};
+  }
+  function sheet2(){  // GROUND FLOOR PLAN
+    const vb='330 660 1330 700';
+    let b='<rect x="330" y="660" width="1330" height="700" fill="#fff"/>';
+    b += furn();
+    b += wallLayer(HOUSE_WALLS);
+    b += labels();
+    b += dims();
+    b += '<rect x="462" y="1078" width="140" height="140" fill="#cfe8f5" stroke="#2f9fcf" stroke-width="1.4"/>';
+    b += '<text x="532" y="1155" text-anchor="middle" font-family="'+ORIENT+'" font-size="20" fill="#2f6f8f">pond</text>';
+    b += north(1620, 700);
+    b += scaleBar(980, 1310);
+    b += legend(1340, 1000);
+    b += titleBlock(400, 1180, 'Ground Floor');
+    return {vb:vb, body:b, name:'Ground Floor Plan'};
+  }
+  function wrap(sh){
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="'+sh.vb+'" style="background:#fff">'
+      + '<defs><pattern id="hatchG" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="14" stroke="#dcd7ca" stroke-width="2"/></pattern></defs>'
+      + '<g id="bpg">'+sh.body+'</g></svg>';
+  }
+  return { sheets:[null,null], render(i){ return wrap(i===0?sheet1():sheet2()); }, name(i){ return i===0?'Site Plan':'Ground Floor Plan'; } };
+})();
+
+const bpState = { i:0, k:1, tx:0, ty:0, w:800, h:600, drag:false, lx:0, ly:0 };
+function bpRenderSheet(i){
+  bpState.i = i;
+  const stage = $('bpstage');
+  const sh = BP.render(i);
+  stage.innerHTML = sh;
+  const svg = stage.querySelector('svg');
+  const vb = svg.getAttribute('viewBox').split(/\s+/).map(Number);
+  bpState.vw = vb[2]; bpState.vh = vb[3];
+  // natural size based on stage
+  setTimeout(bpFit, 20);
+  $('bp-sheet').textContent = 'Sheet '+(i+1)+' · '+BP.name(i);
+  toast(BP.name(i));
+}
+function bpFit(){
+  const stage = $('bpstage'); if(!stage) return;
+  const sw = stage.clientWidth, shh = stage.clientHeight;
+  const k = Math.min(sw/bpState.vw, shh/bpState.vh) * 0.94;
+  bpState.k = k;
+  bpState.w = bpState.vw*k; bpState.h = bpState.vh*k;
+  bpState.tx = (sw - bpState.w)/2; bpState.ty = (shh - bpState.h)/2;
+  bpApply();
+}
+function bpApply(){
+  const svg = $('bpstage').querySelector('svg'); if(!svg) return;
+  svg.style.width = bpState.vw+'px'; svg.style.height = bpState.vh+'px';
+  svg.style.transform = 'translate('+bpState.tx+'px,'+bpState.ty+'px) scale('+bpState.k+')';
+}
+function bpZoom(f){ bpState.k = clamp(bpState.k*f, 0.08, 6); bpApply(); }
+function openBlueprint(){ $('bp').classList.add('open'); bpRenderSheet(bpState.i); }
+function closeBlueprint(){ $('bp').classList.remove('open'); }
+(function bpDrag(){
+  const stage = $('bpstage'); if(!stage) return;
+  stage.addEventListener('pointerdown', e=>{ bpState.drag=true; bpState.lx=e.clientX; bpState.ly=e.clientY; stage.classList.add('drag'); });
+  stage.addEventListener('pointermove', e=>{ if(!bpState.drag) return; bpState.tx += e.clientX-bpState.lx; bpState.ty += e.clientY-bpState.ly; bpState.lx=e.clientX; bpState.ly=e.clientY; bpApply(); });
+  const end=()=>{ bpState.drag=false; stage.classList.remove('drag'); };
+  stage.addEventListener('pointerup', end); stage.addEventListener('pointercancel', end); stage.addEventListener('pointerleave', end);
+  stage.addEventListener('wheel', e=>{ e.preventDefault(); bpZoom(e.deltaY<0?1.12:0.89); }, {passive:false});
+})();
+function bpPrint(){
+  const sh = BP.render(bpState.i);
+  const w = window.open('', '_blank');
+  if(!w){ toast('Allow pop-ups to print'); return; }
+  w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Dream House — '+BP.name(bpState.i)+'</title>'
+    + '<style>@page{size:A4 landscape;margin:8mm}html,body{margin:0;background:#fff}svg{width:100%;height:auto;display:block}</style></head><body>'
+    + sh + '</body></html>');
+  w.document.close(); w.focus();
+  setTimeout(()=>{ try{ w.print(); }catch(_){} }, 400);
+}
+
+//==============================================================
+// UI WIRING
+//==============================================================
+function openPanel(id){
+  document.querySelectorAll('.panel.open').forEach(p=>p.classList.remove('open'));
+  const p = $(id); if(p) p.classList.add('open');
+  $('veil').classList.add('on');
+  $('d-rooms').classList.toggle('on', id==='p-rooms');
+  $('d-set').classList.toggle('on', id==='p-set');
+}
+function closePanels(){ document.querySelectorAll('.panel.open').forEach(p=>p.classList.remove('open')); $('veil').classList.remove('on'); $('d-rooms').classList.remove('on'); $('d-set').classList.remove('on'); }
+document.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click', closePanels));
+$('veil').addEventListener('click', closePanels);
+
+$('d-walk').addEventListener('click', ()=>{ if(view.mode==='walk'){ setMode('overview'); } else { closePanels(); setMode('walk'); toast('Drag to look · WASD / joystick to walk'); } });
+$('d-tour').addEventListener('click', ()=>{ if(tour.on) stopTour(); else { closePanels(); startTour(); } });
+$('d-rooms').addEventListener('click', ()=>{ if($('p-rooms').classList.contains('open')) closePanels(); else openPanel('p-rooms'); });
+$('d-set').addEventListener('click', ()=>{ if($('p-set').classList.contains('open')) closePanels(); else openPanel('p-set'); });
+$('d-bp').addEventListener('click', openBlueprint);
+$('btn-full').addEventListener('click', toggleFull);
+
+// tour bar
+$('t-pause').addEventListener('click', ()=>{ tour.paused=!tour.paused; $('t-pause').classList.toggle('on', tour.paused); toast(tour.paused?'Tour paused':'Tour resumed'); });
+$('t-stop').addEventListener('click', ()=>{ stopTour(); toast('Tour stopped'); });
+$('t-speed').addEventListener('input', e=>{ CFG.tspeed=+e.target.value; $('t-spv').textContent=CFG.tspeed.toFixed(1)+'×'; if($('c-tspeed')) $('c-tspeed').value=CFG.tspeed; save(); });
+
+// blueprint bar
+$('bp-sheet').addEventListener('click', ()=>bpRenderSheet((bpState.i+1)%2));
+$('bp-in').addEventListener('click', ()=>bpZoom(1.25));
+$('bp-out').addEventListener('click', ()=>bpZoom(0.8));
+$('bp-fit').addEventListener('click', bpFit);
+$('bp-print').addEventListener('click', bpPrint);
+$('bp-close').addEventListener('click', closeBlueprint);
+
+// rooms panel
+const JUMP = [
+  {n:'Main Gate', s:'Entrance', x:1000, y:100, yaw:Math.PI},
+  {n:'Driveway', s:'Arrival court', x:1000, y:470, yaw:Math.PI},
+  {n:'Garden', s:'Landscaped lawns', x:650, y:300, yaw:Math.PI*0.55},
+  {n:'Temple Courtyard', s:'Bappa shrine', x:700, y:660, yaw:Math.PI/2},
+  {n:'Entrance Foyer', s:'Main entry', x:1000, y:800, yaw:Math.PI},
+  {n:'Living Room', s:'Family lounge', x:1000, y:930, yaw:Math.PI},
+  {n:'Master Bedroom', s:'Private suite', x:552, y:900, yaw:Math.PI*1.2},
+  {n:'Washroom', s:'Master bath', x:755, y:930, yaw:0.4},
+  {n:'Bedroom 2', s:'With en-suite', x:1420, y:950, yaw:Math.PI*1.5},
+  {n:'Guest Bedroom', s:'Guest suite', x:760, y:1140, yaw:0.5},
+  {n:'Dining', s:'Formal dining', x:975, y:1150, yaw:Math.PI*1.5},
+  {n:'Kitchen', s:'Modern kitchen', x:1245, y:1150, yaw:Math.PI},
+  {n:'Store', s:'Utility store', x:1490, y:1150, yaw:Math.PI},
+  {n:'Pond Courtyard', s:'Water feature', x:532, y:1140, yaw:0.3},
+  {n:'Function Hall', s:'Banquet hall', x:1347, y:700, yaw:Math.PI/2},
+  {n:'Parking', s:'Car park', x:1347, y:250, yaw:Math.PI*1.5},
+  {n:'Swimming Pool', s:'Pool & deck', x:1347, y:466, yaw:Math.PI*1.5},
+  {n:'West Studio', s:'Workspace', x:278, y:780, yaw:0},
+  {n:'East Studio', s:'Workspace', x:1721, y:780, yaw:Math.PI}
+];
+(function buildRooms(){
+  const list = $('rmlist'); if(!list) return;
+  list.innerHTML = '';
+  JUMP.forEach(j=>{
+    const b=document.createElement('button');
+    b.innerHTML='<b>'+j.n+'</b><span>'+j.s+'</span>';
+    b.addEventListener('click', ()=>{ closePanels(); walk.px=j.x; walk.py=j.y; walk.yaw=j.yaw; walk.pitch=-0.05; setMode('walk'); toast('Walking in: '+j.n); });
+    list.appendChild(b);
+  });
+})();
+
+// settings controls
+function swWire(id, key, apply){
+  const e=$(id);
+  const set=(v)=>{ e.classList.toggle('on', !!v); };
+  e.addEventListener('click', ()=>{ CFG[key]=!CFG[key]; set(CFG[key]); if(apply) apply(CFG[key]); save(); });
+  return set;
+}
+const swSet = {
+  roof: swWire('sw-roof','roof', setRoofVis),
+  labels: swWire('sw-lab','labels', setLabelVis),
+  sh: swWire('sw-sh','shadows', on=>{ applyShadows(on && CFG.qual!=='low'); }),
+  env: swWire('sw-env','env', applyReflections),
+  bob: swWire('sw-bob','bob'),
+  inv: swWire('sw-inv','invert'),
+  jr: swWire('sw-jr','joyRight', on=>{
+    const j=$('joy');
+    if(on){ j.style.left='auto'; j.style.right='calc(20px + var(--safe-r))'; }
+    else { j.style.right='auto'; j.style.left='calc(20px + var(--safe-l))'; }
+  })
+};
+function segWire(id, attr, apply){
+  const wrap=$(''+id);
+  const btns=[...wrap.querySelectorAll('button')];
+  btns.forEach(b=>b.addEventListener('click', ()=>{
+    const v=b.getAttribute(attr); btns.forEach(x=>x.classList.toggle('on', x===b)); apply(v); save();
+  }));
+  return k=>btns.forEach(b=>b.classList.toggle('on', b.getAttribute(attr)===String(k)));
+}
+const segTod = segWire('tod','data-tod', v=>applyTOD(+v));
+const segQual = segWire('qual','data-q', v=>applyQuality(v));
+
+// wall colour swatches
+(function(){
+  const wrap=$('wc'); if(!wrap) return;
+  WALL_COLORS.forEach(h=>{
+    const d=document.createElement('div'); d.className='swatch'; d.style.background=h; d.dataset.hex=h; d.title=h;
+    d.addEventListener('click', ()=>{ applyWall(h); wrap.querySelectorAll('.swatch').forEach(x=>x.classList.toggle('on', x.dataset.hex===h)); save(); });
+    wrap.appendChild(d);
+  });
+})();
+
+$('b-top').addEventListener('click', ()=>{ closePanels(); setMode('overview'); topView(); });
+$('b-reset').addEventListener('click', ()=>{ closePanels(); setMode('overview'); resetView(); });
+$('b-tourstart').addEventListener('click', ()=>{ closePanels(); startTour(); });
+$('b-restore').addEventListener('click', ()=>{
+  CFG = Object.assign({}, DEF); save();
+  applyTOD(CFG.tod); applyQuality(CFG.qual); setRoofVis(CFG.roof); setLabelVis(CFG.labels);
+  applyShadows(CFG.shadows); applyReflections(CFG.env); applyWall(CFG.wall);
+  cam.fov=CFG.fov; cam.updateProjectionMatrix();
+  $('joy').style.right='auto'; $('joy').style.left='calc(20px + var(--safe-l))';
+  syncSettingsUI(); resetView(); toast('Defaults restored');
+});
+
+function sliderWire(id, key, apply){
+  const e=$(id);
+  e.addEventListener('input', ()=>{ CFG[key]=+e.value; if(apply) apply(+e.value); save(); });
+  return v=>{ e.value=v; };
+}
+const slSet = {
+  speed: sliderWire('c-speed','speed'),
+  look: sliderWire('c-look','look'),
+  eye: sliderWire('c-eye','eye'),
+  fov: sliderWire('c-fov','fov', v=>{ cam.fov=v; cam.updateProjectionMatrix(); }),
+  tspeed: sliderWire('c-tspeed','tspeed', v=>{ $('t-speed').value=v; $('t-spv').textContent=v.toFixed(1)+'×'; })
+};
+
+function syncSettingsUI(){
+  segTod(CFG.tod); segQual(CFG.qual);
+  swSet.roof(CFG.roof); swSet.labels(CFG.labels); swSet.sh(CFG.shadows);
+  swSet.env(CFG.env); swSet.bob(CFG.bob); swSet.inv(CFG.invert); swSet.jr(CFG.joyRight);
+  slSet.speed(CFG.speed); slSet.look(CFG.look); slSet.eye(CFG.eye); slSet.fov(CFG.fov); slSet.tspeed(CFG.tspeed);
+  $('t-speed').value=CFG.tspeed; $('t-spv').textContent=(+CFG.tspeed).toFixed(1)+'×';
+  document.querySelectorAll('#wc .swatch').forEach(x=>x.classList.toggle('on', x.dataset.hex===CFG.wall));
+  if(CFG.joyRight){ $('joy').style.left='auto'; $('joy').style.right='calc(20px + var(--safe-r))'; }
+}
+
+//==============================================================
+// BOOT
+//==============================================================
+function startApp(){
+  applyWall(CFG.wall);
+  applyTOD(CFG.tod);
+  applyQuality(CFG.qual);
+  setRoofVis(CFG.roof);
+  setLabelVis(CFG.labels);
+  applyReflections(CFG.env);
+  cam.fov = CFG.fov; cam.updateProjectionMatrix();
+  syncSettingsUI();
+  setMode('overview');
+  resetView();
+  lastT = performance.now();
+  requestAnimationFrame(frame);
+  LP(1); LSTAT('Ready');
+  requestAnimationFrame(()=>{ setTimeout(()=>{ const L=$('loader'); if(L) L.classList.add('done'); toast('Welcome to Dream House'); }, 350); });
+}
+try{ startApp(); }catch(err){ LSTAT('Error: '+(err && err.message ? err.message : err)); if(window.console) console.error(err); }
 </script>
 </body>
 </html>
