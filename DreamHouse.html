@@ -195,7 +195,7 @@ body.walking #movetip{display:block}
     <button class="tbtn" id="t-stop" title="Stop tour"><svg class="ic" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h12v12H6z"/></svg></button>
   </div>
   <div id="tprog"><i></i></div>
-  <div id="tspeedwrap"><span>Speed</span><input type="range" id="t-speed" min="0.6" max="3" step="0.1" value="1.4" style="flex:1"><span id="t-spv">1.4×</span></div>
+  <div id="tspeedwrap"><span>Speed</span><input type="range" id="t-speed" min="0.6" max="4" step="0.1" value="2.0" style="flex:1"><span id="t-spv">2.0×</span></div>
 </div>
 
 <div class="panel" id="p-rooms">
@@ -229,7 +229,7 @@ body.walking #movetip{display:block}
       <div class="row"><span>Joystick on right</span><div class="sw" id="sw-jr"></div></div>
     </div>
     <div class="sec"><h3>Tour</h3>
-      <div class="row"><span>Tour speed</span><input type="range" id="c-tspeed" min="0.6" max="3" step="0.1"></div>
+      <div class="row"><span>Tour speed</span><input type="range" id="c-tspeed" min="0.6" max="4" step="0.1"></div>
       <div class="seg" style="margin-top:6px"><button id="b-tourstart">Start cinematic tour</button></div>
     </div>
     <div class="sec"><div class="seg"><button id="b-restore">Restore defaults</button></div></div>
@@ -801,6 +801,7 @@ function opening(cx, cy, hz){
 }
 // window: frame + glass + mullions
 function wing(cx, cy, hz, w){
+  w = w * S;                              // w comes in plan units (cm) -> metres
   const g = opening(cx, cy, hz);
   const fw = 0.06, gh = HEADH - SILL, midY = (SILL+HEADH)/2;
   const fm = M(0x6b4a30, {roughness:0.7});
@@ -818,6 +819,7 @@ function wing(cx, cy, hz, w){
 }
 // door: frame + leaf (swung open) + handle
 function doorg(cx, cy, hz, w){
+  w = w * S;                              // w comes in plan units (cm) -> metres
   const g = opening(cx, cy, hz);
   const fm = M(0x6b4a30, {roughness:0.65});
   LB(g, w, 0.07, 0.16, fm, 0, DOOR_H, 0);
@@ -1294,14 +1296,22 @@ function car(bodyColor, brake){
 function carAt(x,y,ry,c,b){ const g=car(c,b); g.position.set(X(x),0,Z(y)); g.rotation.y=ry; scene.add(g); return g; }
 carAt(1330, 248, Math.PI/2, 0x27507d);      // parked in the parking bay
 carAt(1000, 620, Math.PI,   0x9aa0a6);      // parked on the driveway
-// a car that drives in through the gate and loops the loop, never teleporting
+// a car that drives in through the gate and parks (one-way, no infinite loop)
 (function(){
-  const pts=[[1000,-95],[1000,140],[1075,205],[1240,225],[1420,235],[1420,300],[1230,308],[1015,430],[1015,610],[1015,430],[1015,140],[1000,-95]];
-  const curve = new T.CatmullRomCurve3(pts.map(p=>new T.Vector3(X(p[0]),0,Z(p[1]))), true,'catmullrom',0.5);
+  const pts=[[1000,-95],[1000,140],[1075,205],[1240,225],[1420,235],[1420,300]];
+  const curve = new T.CatmullRomCurve3(pts.map(p=>new T.Vector3(X(p[0]),0,Z(p[1]))), false,'catmullrom',0.5);
   const c2 = car(0x2f3b46,false); scene.add(c2);
-  const len = curve.getLength(); let u = 0;
-  lazy((t,dt)=>{ dt=dt||0.016; u = (u + (6.0*dt)/len) % 1; const p = curve.getPointAt(u), tg = curve.getTangentAt(u);
-    c2.position.set(p.x, 0, p.z); c2.rotation.y = Math.atan2(tg.x, tg.z); });
+  const len = curve.getLength(); let u = 0, parked = false;
+  // final parking pose (just past the last point, facing into the bay)
+  const endPt = curve.getPointAt(1), endTg = curve.getTangentAt(1);
+  const endRot = Math.atan2(endTg.x, endTg.z);
+  lazy((t,dt)=>{
+    if(parked) return;
+    dt=dt||0.016; u = Math.min(1, u + (6.0*dt)/len);
+    const p = curve.getPointAt(u), tg = curve.getTangentAt(u);
+    c2.position.set(p.x, 0, p.z); c2.rotation.y = Math.atan2(tg.x, tg.z);
+    if(u>=1){ parked = true; c2.position.copy(endPt); c2.rotation.y = endRot; }
+  });
 })();
 
 //==============================================================
@@ -1432,7 +1442,7 @@ function startTour(){
 function stopTour(){ tour.on=false; setMode('overview'); }
 function updateTour(dt){
   if(tour.paused) return;
-  const base = 150;                              // seconds at speed 1
+  const base = 90;                               // seconds at speed 1
   tour.u += (CFG.tspeed * dt) / base;
   let idx=0;
   for(let i=0;i<tourKf.length;i++){ if(tour.u>=tourKf[i]-1e-6) idx=i; }
@@ -1601,7 +1611,7 @@ function frame(now){
 // SETTINGS STATE + PERSISTENCE
 //==============================================================
 const DEF = { tod:0, roof:true, labels:true, wall:'#f0e9dc', qual:'high', shadows:true, env:true,
-  speed:2.2, look:1, eye:0.85, fov:70, bob:false, invert:false, joyRight:false, tspeed:1.4 };
+  speed:2.2, look:1, eye:0.85, fov:70, bob:false, invert:false, joyRight:false, tspeed:2.0 };
 let CFG = Object.assign({}, DEF);
 try{ const s = JSON.parse(localStorage.getItem('dreamhouse')||'null'); if(s) CFG = Object.assign(CFG, s); }catch(_){}
 function save(){ try{ localStorage.setItem('dreamhouse', JSON.stringify(CFG)); }catch(_){} }
